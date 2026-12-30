@@ -17,6 +17,8 @@
 
 #include <simdjson.h>
 
+#include "ClientUi.h"
+
 struct EntitySelector {
     uint64_t EntityId;
     std::optional<ZRuntimeResourceID> TbluHash;
@@ -69,7 +71,9 @@ public:
 
     void OnEntitySelected(ZEntityRef p_Entity, std::optional<std::string> p_ByClient);
     void OnEntityTransformChanged(ZEntityRef p_Entity, std::optional<std::string> p_ByClient);
-    void OnEntityNameChanged(ZEntityRef p_Entity, std::optional<std::string> p_ByClient);
+    void OnEntityNameChanged(
+        ZEntityRef p_Entity, const std::string& p_Name, std::optional<std::string> p_ByClient
+    );
     void OnEntityPropertySet(ZEntityRef p_Entity, uint32_t p_PropertyId, std::optional<std::string> p_ByClient);
     void OnEntitySpawned(ZEntityRef p_Entity, std::optional<std::string> p_ByClient);
     void OnEntityDestroying(
@@ -78,6 +82,26 @@ public:
     void OnSceneLoading(const std::string& p_Scene, const std::vector<std::string>& p_Bricks);
     void OnSceneClearing(bool p_FullyUnloadScene);
     void OnEntityTreeRebuilt();
+    void OnActionRequested(
+        const char* p_Action, ZEntityRef p_Entity, const std::string& p_Name, ZEntityRef p_Reference
+    );
+
+    // Returns false when the client that added the undo entry has disconnected.
+    bool OnClientHistoryStep(const std::string& p_ClientId, const std::string& p_EntryId, bool p_IsUndo);
+
+    // The blueprint an entity is reported to belong to.
+    static std::optional<ZRuntimeResourceID> GetEntityTblu(ZEntityRef p_Entity);
+    bool IsBrickOpen(ZRuntimeResourceID p_Tblu);
+    bool HasOpenBricks();
+    std::vector<ClientBricks> GetClientBricks();
+
+    bool IsSavingPaused() const { return m_IsSavingPaused; }
+    void SetSavingPaused(bool p_IsPaused);
+
+    std::deque<ClientMessage> GetClientMessages();
+    std::optional<ClientConfirmation> GetClientConfirmation();
+    void AnswerConfirmation(const ClientConfirmation& p_Confirmation, bool p_IsConfirmed);
+
     static void SetEnabled(bool p_Enabled);
     static bool GetEnabled();
 
@@ -86,6 +110,12 @@ private:
     void QueueRequest(const std::string& p_ClientId, std::optional<int64_t> p_MessageId, std::function<void()> p_Request);
     void DeferToClient(const std::string& p_ClientId, std::function<void(WebSocket*)> p_Send);
     void SendToClient(const std::string& p_ClientId, std::string p_Message);
+
+    void SetOpenBricks(WebSocket* p_Socket, simdjson::ondemand::array p_Bricks);
+    std::string MakeSavingChangedEvent() const;
+    void SendToBrickClients(const std::string& p_Event);
+    void AddClientMessage(ClientMessage p_Message);
+    void ForgetClient(const std::string& p_ClientId);
 
     static void SendWelcome(WebSocket* p_Socket);
     void SendHitmanEntity(const std::string& p_ClientId, std::optional<int64_t> p_MessageId);
@@ -117,7 +147,9 @@ public:
     static std::vector<SubEntityToCreate> ReadSubEntitiesToCreate(simdjson::ondemand::array p_Entities);
 
 private:
-    void PublishEvent(std::string p_Event, std::optional<std::string> p_IgnoreClient);
+    void PublishEvent(
+        std::string p_Event, std::optional<std::string> p_IgnoreClient, bool p_IgnoreBrickClients = false
+    );
 
 private:
     uint64_t m_LastClientId = 0;
@@ -125,6 +157,14 @@ private:
     uWS::Loop* m_Loop;
     // Only used on the server thread.
     std::unordered_map<std::string, WebSocket*> m_Sockets;
+
+    std::atomic<bool> m_IsSavingPaused = false;
+    std::mutex m_ClientUiMutex;
+    std::map<std::string, ClientBricks> m_ClientBricks;
+    std::deque<ClientMessage> m_ClientMessages;
+    std::deque<ClientConfirmation> m_ClientConfirmations;
+
+    // Last, so the thread is joined before the members it uses are destroyed.
     std::jthread m_ServerThread;
     static std::atomic<bool> m_Enabled;
 };

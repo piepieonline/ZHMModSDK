@@ -4,6 +4,25 @@
 
 #include "Util/StringUtils.h"
 
+ZEntityRef Editor::GetRoomAt(const float4& p_Position) {
+    const auto* s_RoomManager = Globals::RoomManager ? *Globals::RoomManager : nullptr;
+
+    if (!s_RoomManager || s_RoomManager->m_RoomEntities.size() == 0) {
+        return {};
+    }
+
+    const uint16 s_RoomIndex = Functions::ZRoomManager_GetRoomFromPoint->Call(*Globals::RoomManager, p_Position);
+
+    if (s_RoomIndex >= s_RoomManager->m_RoomEntities.size()) {
+        return {};
+    }
+
+    ZEntityRef s_Room;
+    s_RoomManager->m_RoomEntities[s_RoomIndex]->GetID(s_Room);
+
+    return s_Room;
+}
+
 void Editor::DrawRoomsWindow(const bool p_HasFocus) {
     if (!p_HasFocus || !m_ShowRoomsWindow) {
         return;
@@ -30,14 +49,7 @@ void Editor::DrawRoomsWindow(const bool p_HasFocus) {
 
         if (s_LocalHitman) {
             const ZSpatialEntity* s_SpatialEntity = SDK()->GetLocalPlayer().m_entityRef.QueryInterface<ZSpatialEntity>();
-            const uint16 s_CurrentRoomEntityIndex = Functions::ZRoomManager_GetRoomFromPoint->Call(
-                *Globals::RoomManager,
-                s_SpatialEntity->GetObjectToWorldMatrix().Pos
-            );
-            const ZRoomEntity* s_CurrentRoomEntity = (*Globals::RoomManager)->m_RoomEntities[s_CurrentRoomEntityIndex];
-            ZEntityRef s_CurrentRoomEntityRef;
-
-            s_CurrentRoomEntity->GetID(s_CurrentRoomEntityRef);
+            const ZEntityRef s_CurrentRoomEntityRef = GetRoomAt(s_SpatialEntity->GetObjectToWorldMatrix().Pos);
 
             auto s_Iterator = m_CachedEntityTreeMap.find(s_CurrentRoomEntityRef);
 
@@ -59,14 +71,7 @@ void Editor::DrawRoomsWindow(const bool p_HasFocus) {
         const auto s_CurrentCamera = Functions::GetCurrentCamera->Call();
 
         if (s_CurrentCamera) {
-            const uint16 s_CurrentRoomEntityIndex = Functions::ZRoomManager_GetRoomFromPoint->Call(
-                *Globals::RoomManager,
-                s_CurrentCamera->GetObjectToWorldMatrix().Pos
-            );
-            const ZRoomEntity* s_CurrentRoomEntity = (*Globals::RoomManager)->m_RoomEntities[s_CurrentRoomEntityIndex];
-            ZEntityRef s_CurrentRoomEntityRef;
-
-            s_CurrentRoomEntity->GetID(s_CurrentRoomEntityRef);
+            const ZEntityRef s_CurrentRoomEntityRef = GetRoomAt(s_CurrentCamera->GetObjectToWorldMatrix().Pos);
 
             auto s_Iterator = m_CachedEntityTreeMap.find(s_CurrentRoomEntityRef);
 

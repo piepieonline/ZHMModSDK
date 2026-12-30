@@ -71,6 +71,8 @@ void Editor::DrawEntityPropertiesWindow() {
 
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.f));
 
+        DrawEntityActions(s_SelectedEntity);
+
         if (!s_Details.Rows.empty() && DrawPropertySectionHeader("Details", s_Details.TypeName, false)) {
             DrawEntityDetails(s_Details);
         }
@@ -160,8 +162,8 @@ bool Editor::DrawEntityToolbar(ZEntityRef p_Entity, ZSpatialEntity* p_Spatial) {
         OnSelectEntity({}, false, std::nullopt);
     }
 
-    if (CanDestroyInEditor(p_Entity) && s_ToolbarButton(ICON_MD_DELETE, "Destroy entity")) {
-        OnDestroyEntity(p_Entity, std::nullopt);
+    if (CanDeleteEntity(p_Entity) && s_ToolbarButton(ICON_MD_DELETE, "Delete entity")) {
+        DeleteEntity(p_Entity);
     }
 
     if (p_Spatial) {

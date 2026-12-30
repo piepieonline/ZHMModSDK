@@ -67,17 +67,20 @@ public:
         EntitySelector p_Selector, SMatrix p_Transform, bool p_Relative, std::optional<std::string> p_ClientId
     );
     void SpawnQnEntity(
-        const std::string& p_QnJson, uint64_t p_EntityId, std::string p_Name, std::optional<std::string> p_ClientId
+        const std::string& p_QnJson, uint64_t p_EntityId, std::string p_Name,
+        std::optional<ZRuntimeResourceID> p_OwnerTblu, std::optional<std::string> p_ClientId
     );
     void CreateEntityResources(const std::string& p_QnJson, std::optional<std::string> p_ClientId);
     void CreateSubEntities(const std::vector<SubEntityToCreate>& p_Entities, std::optional<std::string> p_ClientId);
     void DestroyEntity(EntitySelector p_Selector, std::optional<std::string> p_ClientId);
+    static ZEntityRef GetRoomAt(const float4& p_Position);
     void SetEntityName(EntitySelector p_Selector, std::string p_Name, std::optional<std::string> p_ClientId);
     void SetEntityProperty(
         EntitySelector p_Selector, uint32_t p_PropertyId, std::string_view p_JsonValue,
         std::optional<std::string> p_ClientId
     );
     void SignalEntityPin(EntitySelector p_Selector, uint32_t p_PinId, bool p_Output);
+    void AddClientUndoEntry(const std::string& p_ClientId, const std::string& p_EntryId);
     void LockEntityTree() { m_CachedEntityTreeMutex.lock_shared(); }
     std::shared_ptr<EntityTreeNode> GetEntityTree() { return m_CachedEntityTree; }
     bool IsSpecialEntityTreeNode(ZEntityRef p_Entity) const;
@@ -200,13 +203,19 @@ private:
         std::vector<PropertyHistoryEntry> ClearedReferences;
     };
 
+    struct ClientHistoryEntry {
+        std::string ClientId;
+        std::string EntryId;
+    };
+
     struct HistoryEntry {
         std::variant<
             PropertyHistoryEntry,
             TransformHistoryEntry,
             NameHistoryEntry,
             SpawnHistoryEntry,
-            DestroyHistoryEntry
+            DestroyHistoryEntry,
+            ClientHistoryEntry
         > Change;
     };
 
@@ -393,6 +402,18 @@ private:
 
     void DrawDockSpace();
     void DrawTransformToolbar(const ImVec2& p_GameViewPos);
+    void DrawEntityActions(ZEntityRef p_Entity);
+    void DrawActionReference(ZEntityRef p_Entity);
+    void DrawClientsWindow();
+    void DrawClientConfirmation();
+    void RenameEntity(ZEntityRef p_Entity, std::string p_Name);
+    void RequestClientAction(
+        const char* p_Action, ZEntityRef p_Entity, std::string p_Name = {}, ZEntityRef p_Reference = {}
+    );
+    bool IsSavable(ZEntityRef p_Entity);
+    ZEntityRef FindSavableEntity(ZEntityRef p_Entity);
+    bool CanDeleteEntity(ZEntityRef p_Entity);
+    void DeleteEntity(ZEntityRef p_Entity);
     void DrawTransformToolbarHandle(const ImVec2& p_GameViewPos);
     void DrawSettingsWindow(bool p_HasFocus);
 
@@ -1119,6 +1140,9 @@ private:
     std::unordered_set<ZEntityRef> m_PendingDynamicEntities;
 
     EditorServer m_Server;
+    std::string m_ActionName;
+    ZEntityRef m_ActionReference;
+    std::atomic<bool> m_JumpToSavable = true;
 
     bool m_ShowItemsWindow = false;
     bool m_ShowActorsWindow = false;
@@ -1219,6 +1243,7 @@ private:
     static constexpr const char* c_EntityTreeWindowName = ICON_MD_CATEGORY " Entities";
     static constexpr const char* c_EntityPropertiesWindowName = ICON_MD_TUNE " Entity properties";
     static constexpr const char* c_AssetBrowserWindowName = ICON_MD_LIBRARY_BOOKS " Asset browser";
+    static constexpr const char* c_ClientsWindowName = ICON_MD_HUB " Connected tools";
     bool m_UseLocalTransforms = false;
     bool m_ShowEntityIds = true;
 

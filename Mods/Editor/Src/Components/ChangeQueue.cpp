@@ -245,7 +245,13 @@ void Editor::SetEntityNameInternal(
 
         if (const auto s_It = m_CachedEntityTreeMap.find(p_Entity); s_It != m_CachedEntityTreeMap.end()) {
             const auto& s_Node = s_It->second;
-            const auto [_, s_Id, s_Marker] = SplitEntityTreeNodeName(s_Node->Name);
+            const auto [s_NodeName, s_Id, s_Marker] = SplitEntityTreeNodeName(s_Node->Name);
+
+            // The editor only keeps the names it has set, so the first rename takes the old one from the tree.
+            if (s_OldName.empty()) {
+                s_OldName = s_NodeName;
+            }
+
             auto s_NewNodeName = s_Id.empty()
                                      ? p_Name
                                      : std::format("{} ({}){}", p_Name, s_Id, s_Marker);
@@ -285,7 +291,7 @@ void Editor::SetEntityNameInternal(
         DropNameHistory(p_Entity);
     }
 
-    m_Server.OnEntityNameChanged(p_Entity, std::move(p_ClientId));
+    m_Server.OnEntityNameChanged(p_Entity, p_Name, std::move(p_ClientId));
 }
 
 void Editor::CommitPropertyEdit() {

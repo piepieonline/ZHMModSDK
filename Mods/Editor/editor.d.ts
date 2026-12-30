@@ -92,6 +92,10 @@ interface EntityData extends EntityBaseData {
     parent?: EntitySelector;
     transform?: Transform;
     relativeTransform?: Transform;
+
+    // The room this entity's position is in, which can differ from the room it belongs to.
+    room?: EntitySelector;
+
     properties: Record<PropertyName, PropertyValue>;
     interfaces: string[];
 }
@@ -143,6 +147,9 @@ type EditorEntityDetails = EditorEntity & EntityData;
 type EntityDetails = GameEntityDetails | EditorEntityDetails;
 
 
+// The actions the editor asks third party programs to do.
+type EntityAction = 'persist' | 'clone' | 'reroom' | 'delete';
+
 // Requests from a third party program to the editor.
 declare namespace EditorRequests {
     // A hello message, which must be sent when the connection to the editor is
@@ -152,6 +159,43 @@ declare namespace EditorRequests {
 
         // The name of the third party program.
         identifier: string;
+    }
+
+    // Sets the bricks this program can save, replacing the ones it sent before.
+    // The editor shows its entity actions while any program has a brick open, and sends them to all programs
+    // that have sent this. It responds with `SavingChanged`.
+    interface SetOpenBricks {
+        type: 'setOpenBricks';
+
+        // The TBLU hashes of the bricks.
+        bricks: string[];
+    }
+
+    // Add a change this program made to the editor's undo history, for example after handling an action.
+    // When the user undoes or redoes it, the editor sends `UndoRequested` or `RedoRequested` with the same id.
+    // The entry only works while this program is connected and has sent `SetOpenBricks`.
+    interface AddUndoEntry {
+        type: 'addUndoEntry';
+
+        id: string;
+    }
+
+    // Show a message in the connected tools window.
+    interface ShowMessage {
+        type: 'showMessage';
+
+        message: string;
+        isError?: boolean;
+    }
+
+    // Ask the user a yes or no question. The editor responds with `ConfirmationAnswered`.
+    interface AskConfirmation {
+        type: 'askConfirmation';
+
+        message: string;
+
+        // A message id to include in the response in order to match it to the request.
+        msgId: number;
     }
 
     interface SelectEntity {
@@ -198,6 +242,9 @@ declare namespace EditorRequests {
 
         // A human-readable name for the entity.
         name: string;
+
+        // The TBLU hash of the brick this entity belongs to, if it was also added to that brick.
+        tblu?: string;
     }
 
     interface CreateSubEntities {
@@ -299,6 +346,10 @@ declare namespace EditorRequests {
 
 type EditorRequest =
     EditorRequests.Hello
+    | EditorRequests.SetOpenBricks
+    | EditorRequests.AddUndoEntry
+    | EditorRequests.ShowMessage
+    | EditorRequests.AskConfirmation
     | EditorRequests.SelectEntity
     | EditorRequests.SetEntityTransform
     | EditorRequests.SpawnEntity
@@ -332,6 +383,52 @@ declare namespace EditorEvents {
         msgId?: number;
     }
 
+    // The user wants to change an entity in its brick. The editor hasn't changed anything itself.
+    interface ActionRequested {
+        type: 'actionRequested';
+
+        action: EntityAction;
+        entity: EntityDetails;
+
+        // The name the user typed, if any, for `persist` and `clone`.
+        name?: string;
+
+        // The entity that `persist` or `reroom` should file this one with, if the user picked one.
+        // Without one, `reroom` should use the entity's `room`.
+        reference?: EntityDetails;
+    }
+
+    // The user paused or resumed saving. While it's paused, the editor doesn't send changed transforms,
+    // properties and names to clients that sent SetOpenBricks, so values read before the pause can be outdated.
+    interface SavingChanged {
+        type: 'savingChanged';
+
+        isPaused: boolean;
+    }
+
+    // The user undid a change that this program added with `AddUndoEntry`.
+    interface UndoRequested {
+        type: 'undoRequested';
+
+        id: string;
+    }
+
+    // The user redid a change that they undid before.
+    interface RedoRequested {
+        type: 'redoRequested';
+
+        id: string;
+    }
+
+    interface ConfirmationAnswered {
+        type: 'confirmationAnswered';
+
+        confirmed: boolean;
+
+        // The message id of the request.
+        msgId: number;
+    }
+
     interface EntitySelected {
         type: 'entitySelected';
 
@@ -352,6 +449,9 @@ declare namespace EditorEvents {
 
     interface EntityNameUpdated {
         type: 'entityNameUpdated';
+
+        // The new name.
+        name: string;
 
         // The entity whose name was updated.
         entity: EntityDetails;
@@ -451,6 +551,11 @@ declare namespace EditorEvents {
 type EditorEvent =
     EditorEvents.Welcome
     | EditorEvents.Error
+    | EditorEvents.ActionRequested
+    | EditorEvents.SavingChanged
+    | EditorEvents.UndoRequested
+    | EditorEvents.RedoRequested
+    | EditorEvents.ConfirmationAnswered
     | EditorEvents.EntitySelected
     | EditorEvents.EntityDeselected
     | EditorEvents.EntityTransformUpdated

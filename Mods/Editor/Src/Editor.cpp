@@ -141,6 +141,7 @@ void Editor::Init() {
     m_TransformToolbarOffset.x = GetSettingDouble("general", "transform_toolbar_x", 8.0);
     m_TransformToolbarOffset.y = GetSettingDouble("general", "transform_toolbar_y", 8.0);
     m_EditorWindowsVisible = GetSettingBool("general", "editor_windows_visible", true);
+    m_JumpToSavable = GetSettingBool("general", "jump_to_savable", true);
     m_UiScale = static_cast<float>(GetSettingDouble("general", "ui_scale", 1.0));
     SetEditorScale(m_UiScale);
 
@@ -387,11 +388,13 @@ void Editor::OnDrawUI(bool p_HasFocus) {
         DrawEntityManipulator(p_HasFocus);
         //DrawPinTracerWindow();
         m_AssetBrowser.Draw(c_AssetBrowserWindowName);
+        DrawClientsWindow();
     }
     else {
         m_AssetBrowser.ClearHoverPreview();
     }
 
+    DrawClientConfirmation();
     UpdateBoxReflectionPasses();
 
     {

@@ -37,3 +37,21 @@ Multiple clients can connect to the editor at the same time, and the editor will
 send events to all connected clients. However, events that are tied to a request
 that a specific client sent (e.g. a `ListEntities` request) will only be sent to
 that client.
+
+### Actions
+
+A client that can save bricks tells the editor which ones it has open with a
+`SetOpenBricks` request. The editor then shows actions to persist, clone, reroom
+and delete entities. It doesn't change the bricks itself: it sends an
+`ActionRequested` event to every client that sent `SetOpenBricks`, and they decide
+what to do. Clients can report back with `ShowMessage`, and ask the user a yes or
+no question with `AskConfirmation`.
+
+Renaming an entity is a normal edit, which is sent as `EntityNameUpdated`. The user
+can pause saving, which stops transform, property and name changes from being sent to
+clients that sent `SetOpenBricks`. Other clients still get them. Saving resumes when
+the last of those clients disconnects.
+
+After changing something, a client can send `AddUndoEntry` to put that change in
+the editor's own undo history. The editor then sends `UndoRequested` or
+`RedoRequested` when the user undoes or redoes it.

@@ -66,6 +66,7 @@ EditorServer::EditorServer() {
                         Logger::Debug("[Editor] Editor connection closed with code '{}' and message: {}", p_Code, p_Message);
 
                         m_Sockets.erase(p_Socket->getUserData()->ClientId);
+                        ForgetClient(p_Socket->getUserData()->ClientId);
                     }
                 }
             );
@@ -112,6 +113,11 @@ EditorServer::~EditorServer() {
 
 std::atomic<bool> EditorServer::m_Enabled = true;
 
+static bool ReadOptionalBool(simdjson::simdjson_result<simdjson::ondemand::value> p_Value) {
+    bool s_Value = false;
+    return p_Value.get(s_Value) == simdjson::SUCCESS && s_Value;
+}
+
 void EditorServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) noexcept(false) {
     simdjson::ondemand::parser s_Parser;
     const auto s_Json = simdjson::padded_string(p_Message);
@@ -135,6 +141,40 @@ void EditorServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) no
         p_Socket->getUserData()->Identifier = std::string_view(s_JsonMsg["identifier"]);
         SendWelcome(p_Socket);
     }
+    else if (s_Type == "setOpenBricks") {
+        SetOpenBricks(p_Socket, s_JsonMsg["bricks"].get_array());
+    }
+    else if (s_Type == "addUndoEntry") {
+        QueueRequest(
+            s_ClientId,
+            s_MessageId,
+            [s_ClientId, s_EntryId = std::string(std::string_view(s_JsonMsg["id"]))] {
+                Plugin()->AddClientUndoEntry(s_ClientId, s_EntryId);
+            }
+        );
+    }
+    else if (s_Type == "showMessage") {
+        AddClientMessage({
+            .ClientName = p_Socket->getUserData()->Identifier,
+            .Text = std::string(std::string_view(s_JsonMsg["message"])),
+            .IsError = ReadOptionalBool(s_JsonMsg["isError"]),
+        });
+    }
+    else if (s_Type == "askConfirmation") {
+        if (!s_MessageId) {
+            throw std::runtime_error("askConfirmation needs a msgId.");
+        }
+
+        ClientConfirmation s_Confirmation {
+            .ClientId = s_ClientId,
+            .ClientName = p_Socket->getUserData()->Identifier,
+            .MessageId = *s_MessageId,
+            .Message = std::string(std::string_view(s_JsonMsg["message"])),
+        };
+
+        std::scoped_lock s_Lock(m_ClientUiMutex);
+        m_ClientConfirmations.push_back(std::move(s_Confirmation));
+    }
     else if (s_Type == "selectEntity") {
         QueueRequest(s_ClientId, s_MessageId, [s_ClientId, s_Selector = ReadEntitySelector(s_JsonMsg["entity"])] {
             Plugin()->SelectEntity(s_Selector, s_ClientId);
@@ -153,12 +193,17 @@ void EditorServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) no
         auto s_QnJson = std::string(std::string_view(s_JsonMsg["qnJson"]));
         const auto s_EntityId = ReadEntityId(s_JsonMsg["entityId"]);
         auto s_Name = std::string(std::string_view(s_JsonMsg["name"]));
+        std::optional<ZRuntimeResourceID> s_OwnerTblu;
+
+        if (auto s_TbluField = s_JsonMsg["tblu"]; s_TbluField.error() == simdjson::SUCCESS) {
+            s_OwnerTblu = ReadResourceId(s_TbluField.value());
+        }
 
         QueueRequest(
             s_ClientId,
             s_MessageId,
-            [s_ClientId, s_QnJson = std::move(s_QnJson), s_EntityId, s_Name = std::move(s_Name)] {
-                Plugin()->SpawnQnEntity(s_QnJson, s_EntityId, s_Name, s_ClientId);
+            [s_ClientId, s_QnJson = std::move(s_QnJson), s_EntityId, s_Name = std::move(s_Name), s_OwnerTblu] {
+                Plugin()->SpawnQnEntity(s_QnJson, s_EntityId, s_Name, s_OwnerTblu, s_ClientId);
             }
         );
     }
@@ -275,6 +320,199 @@ void EditorServer::SendToClient(const std::string& p_ClientId, std::string p_Mes
     DeferToClient(p_ClientId, [p_Message = std::move(p_Message)](WebSocket* p_Socket) {
         p_Socket->send(p_Message, uWS::OpCode::TEXT);
     });
+}
+
+void EditorServer::SetOpenBricks(WebSocket* p_Socket, simdjson::ondemand::array p_Bricks) {
+    ClientBricks s_Client { .ClientName = p_Socket->getUserData()->Identifier };
+
+    for (simdjson::ondemand::value s_Brick : p_Bricks) {
+        s_Client.Bricks.insert(ReadResourceId(s_Brick).GetID());
+    }
+
+    {
+        std::scoped_lock s_Lock(m_ClientUiMutex);
+        m_ClientBricks[p_Socket->getUserData()->ClientId] = std::move(s_Client);
+    }
+
+    p_Socket->send(MakeSavingChangedEvent(), uWS::OpCode::TEXT);
+}
+
+bool EditorServer::IsBrickOpen(const ZRuntimeResourceID p_Tblu) {
+    if (!m_Enabled) {
+        return false;
+    }
+
+    std::scoped_lock s_Lock(m_ClientUiMutex);
+
+    return std::ranges::any_of(m_ClientBricks | std::views::values, [&](const ClientBricks& p_Client) {
+        return p_Client.Bricks.contains(p_Tblu.GetID());
+    });
+}
+
+bool EditorServer::HasOpenBricks() {
+    if (!m_Enabled) {
+        return false;
+    }
+
+    std::scoped_lock s_Lock(m_ClientUiMutex);
+
+    return std::ranges::any_of(m_ClientBricks | std::views::values, [](const ClientBricks& p_Client) {
+        return !p_Client.Bricks.empty();
+    });
+}
+
+std::vector<ClientBricks> EditorServer::GetClientBricks() {
+    if (!m_Enabled) {
+        return {};
+    }
+
+    std::scoped_lock s_Lock(m_ClientUiMutex);
+    std::vector<ClientBricks> s_Clients;
+
+    for (const auto& s_Client : m_ClientBricks | std::views::values) {
+        s_Clients.push_back(s_Client);
+    }
+
+    return s_Clients;
+}
+
+std::string EditorServer::MakeSavingChangedEvent() const {
+    std::ostringstream s_Event;
+
+    s_Event << "{";
+    s_Event << write_json("type") << ":" << write_json("savingChanged") << ",";
+    s_Event << write_json("isPaused") << ":" << write_json(m_IsSavingPaused.load());
+    s_Event << "}";
+
+    return s_Event.str();
+}
+
+void EditorServer::SetSavingPaused(const bool p_IsPaused) {
+    m_IsSavingPaused = p_IsPaused;
+    SendToBrickClients(MakeSavingChangedEvent());
+}
+
+void EditorServer::SendToBrickClients(const std::string& p_Event) {
+    std::vector<std::string> s_ClientIds;
+
+    {
+        std::scoped_lock s_Lock(m_ClientUiMutex);
+        std::ranges::copy(m_ClientBricks | std::views::keys, std::back_inserter(s_ClientIds));
+    }
+
+    for (const auto& s_ClientId : s_ClientIds) {
+        SendToClient(s_ClientId, p_Event);
+    }
+}
+
+void EditorServer::AddClientMessage(ClientMessage p_Message) {
+    static constexpr size_t c_MaxMessages = 200;
+
+    std::scoped_lock s_Lock(m_ClientUiMutex);
+    m_ClientMessages.push_back(std::move(p_Message));
+
+    if (m_ClientMessages.size() > c_MaxMessages) {
+        m_ClientMessages.pop_front();
+    }
+}
+
+void EditorServer::ForgetClient(const std::string& p_ClientId) {
+    std::scoped_lock s_Lock(m_ClientUiMutex);
+    m_ClientBricks.erase(p_ClientId);
+    std::erase_if(m_ClientConfirmations, [&](const ClientConfirmation& p_Confirmation) {
+        return p_Confirmation.ClientId == p_ClientId;
+    });
+
+    if (m_ClientBricks.empty()) {
+        m_IsSavingPaused = false;
+    }
+}
+
+std::deque<ClientMessage> EditorServer::GetClientMessages() {
+    std::scoped_lock s_Lock(m_ClientUiMutex);
+    return m_ClientMessages;
+}
+
+std::optional<ClientConfirmation> EditorServer::GetClientConfirmation() {
+    std::scoped_lock s_Lock(m_ClientUiMutex);
+
+    if (m_ClientConfirmations.empty()) {
+        return std::nullopt;
+    }
+
+    return m_ClientConfirmations.front();
+}
+
+void EditorServer::AnswerConfirmation(const ClientConfirmation& p_Confirmation, const bool p_IsConfirmed) {
+    {
+        std::scoped_lock s_Lock(m_ClientUiMutex);
+        std::erase_if(m_ClientConfirmations, [&](const ClientConfirmation& p_Other) {
+            return p_Other.ClientId == p_Confirmation.ClientId && p_Other.MessageId == p_Confirmation.MessageId;
+        });
+    }
+
+    std::ostringstream s_Event;
+
+    s_Event << "{";
+    s_Event << write_json("msgId") << ":" << write_json(p_Confirmation.MessageId) << ",";
+    s_Event << write_json("type") << ":" << write_json("confirmationAnswered") << ",";
+    s_Event << write_json("confirmed") << ":" << write_json(p_IsConfirmed);
+    s_Event << "}";
+
+    SendToClient(p_Confirmation.ClientId, s_Event.str());
+}
+
+void EditorServer::OnActionRequested(
+    const char* p_Action, ZEntityRef p_Entity, const std::string& p_Name, ZEntityRef p_Reference
+) {
+    if (!m_Enabled) {
+        Logger::Info("[Editor] EditorServer disabled. Skipping OnActionRequested.");
+        return;
+    }
+
+    std::ostringstream s_Event;
+
+    s_Event << "{";
+    s_Event << write_json("type") << ":" << write_json("actionRequested") << ",";
+    s_Event << write_json("action") << ":" << write_json(p_Action) << ",";
+    s_Event << write_json("entity") << ":";
+    WriteEntityDetails(s_Event, p_Entity);
+
+    if (!p_Name.empty()) {
+        s_Event << "," << write_json("name") << ":" << write_json(p_Name);
+    }
+
+    if (p_Reference) {
+        s_Event << "," << write_json("reference") << ":";
+        WriteEntityDetails(s_Event, p_Reference);
+    }
+
+    s_Event << "}";
+
+    SendToBrickClients(s_Event.str());
+}
+
+bool EditorServer::OnClientHistoryStep(
+    const std::string& p_ClientId, const std::string& p_EntryId, const bool p_IsUndo
+) {
+    {
+        std::scoped_lock s_Lock(m_ClientUiMutex);
+
+        if (!m_Enabled || !m_ClientBricks.contains(p_ClientId)) {
+            return false;
+        }
+    }
+
+    std::ostringstream s_Event;
+
+    s_Event << "{";
+    s_Event << write_json("type") << ":" << write_json(p_IsUndo ? "undoRequested" : "redoRequested") << ",";
+    s_Event << write_json("id") << ":" << write_json(p_EntryId);
+    s_Event << "}";
+
+    SendToClient(p_ClientId, s_Event.str());
+
+    return true;
 }
 
 void EditorServer::SendWelcome(EditorServer::WebSocket* p_Socket) {
@@ -416,10 +654,12 @@ void EditorServer::OnEntityTransformChanged(ZEntityRef p_Entity, std::optional<s
 
     s_Event << "}";
 
-    PublishEvent(s_Event.str(), p_ByClient);
+    PublishEvent(s_Event.str(), p_ByClient, m_IsSavingPaused);
 }
 
-void EditorServer::OnEntityNameChanged(ZEntityRef p_Entity, std::optional<std::string> p_ByClient) {
+void EditorServer::OnEntityNameChanged(
+    ZEntityRef p_Entity, const std::string& p_Name, std::optional<std::string> p_ByClient
+) {
     if (!m_Enabled) {
         Logger::Info("[Editor] EditorServer disabled. Skipping OnEntityNameChanged.");
         return;
@@ -430,12 +670,13 @@ void EditorServer::OnEntityNameChanged(ZEntityRef p_Entity, std::optional<std::s
     s_Event << "{";
 
     s_Event << write_json("type") << ":" << write_json("entityNameUpdated") << ",";
+    s_Event << write_json("name") << ":" << write_json(p_Name) << ",";
     s_Event << write_json("entity") << ":";
     WriteEntityDetails(s_Event, p_Entity);
 
     s_Event << "}";
 
-    PublishEvent(s_Event.str(), p_ByClient);
+    PublishEvent(s_Event.str(), p_ByClient, m_IsSavingPaused);
 }
 
 void EditorServer::OnEntityPropertySet(
@@ -494,7 +735,7 @@ void EditorServer::OnEntityPropertySet(
 
     s_Event << "}";
 
-    PublishEvent(s_Event.str(), p_ByClient);
+    PublishEvent(s_Event.str(), p_ByClient, m_IsSavingPaused);
 }
 
 void EditorServer::OnEntitySpawned(ZEntityRef p_Entity, std::optional<std::string> p_ByClient) {
@@ -697,6 +938,10 @@ namespace {
     }
 }
 
+std::optional<ZRuntimeResourceID> EditorServer::GetEntityTblu(const ZEntityRef p_Entity) {
+    return GetReportedTblu(p_Entity, GetDefiningBlueprintFactory(p_Entity));
+}
+
 void EditorServer::SendEntityList(
     const std::string& p_ClientId, std::shared_ptr<EntityTreeNode> p_Tree, std::optional<int64_t> p_MessageId
 ) {
@@ -865,6 +1110,12 @@ void EditorServer::WriteEntityDetails(std::ostream& p_Stream, ZEntityRef p_Entit
         p_Stream << write_json("transform") << ":";
         WriteTransform(p_Stream, s_Spatial->GetObjectToWorldMatrix());
         p_Stream << ",";
+
+        if (const auto s_Room = Editor::GetRoomAt(s_Trans.Pos)) {
+            p_Stream << write_json("room") << ":";
+            WriteEntityRefSelector(p_Stream, s_Room);
+            p_Stream << ",";
+        }
 
         SMatrix s_ParentTrans;
 
@@ -1235,7 +1486,7 @@ uint32_t EditorServer::ReadPropertyId(std::string_view p_Name) {
 
 uint32_t EditorServer::ReadPropertyId(simdjson::ondemand::value p_Id) {
     if (p_Id.type() == simdjson::ondemand::json_type::number) {
-        return static_cast<uint32_t>(p_Id.get_uint64().value());
+        return static_cast<uint32_t>(p_Id.get_int64().value());
     }
 
     return ReadPropertyId(std::string_view(p_Id));
@@ -1384,23 +1635,27 @@ std::vector<SubEntityToCreate> EditorServer::ReadSubEntitiesToCreate(simdjson::o
 }
 
 // Events are built on the thread that changed the entity, and only published on the server thread.
-void EditorServer::PublishEvent(std::string p_Event, std::optional<std::string> p_IgnoreClient) {
+void EditorServer::PublishEvent(
+    std::string p_Event, std::optional<std::string> p_IgnoreClient, const bool p_IgnoreBrickClients
+) {
     if (!m_Loop) {
         return;
     }
 
-    m_Loop->defer([this, p_Event = std::move(p_Event), p_IgnoreClient = std::move(p_IgnoreClient)] {
+    m_Loop->defer([this, p_Event = std::move(p_Event), p_IgnoreClient = std::move(p_IgnoreClient), p_IgnoreBrickClients] {
         if (!m_App) {
             return;
         }
 
-        if (!p_IgnoreClient) {
+        if (!p_IgnoreClient && !p_IgnoreBrickClients) {
             m_App->publish("all", p_Event, uWS::OpCode::TEXT);
         }
         else {
+            std::scoped_lock s_Lock(m_ClientUiMutex);
+
             // Send to all but the client that triggered the event.
             for (const auto& s_ClientId : m_Sockets | std::views::keys) {
-                if (s_ClientId != *p_IgnoreClient) {
+                if (s_ClientId != p_IgnoreClient && !(p_IgnoreBrickClients && m_ClientBricks.contains(s_ClientId))) {
                     m_App->publish(s_ClientId, p_Event, uWS::OpCode::TEXT);
                 }
             }

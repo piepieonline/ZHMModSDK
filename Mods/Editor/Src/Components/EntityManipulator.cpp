@@ -83,8 +83,8 @@ void Editor::DrawEntityManipulator(bool p_HasFocus) {
             OnSelectEntity({}, false, std::nullopt);
         }
 
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete) && CanDestroyInEditor(m_SelectedEntity)) {
-            OnDestroyEntity(m_SelectedEntity, std::nullopt);
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete) && CanDeleteEntity(m_SelectedEntity)) {
+            DeleteEntity(m_SelectedEntity);
         }
 
         if (s_IsGizmoDragging && ImGui::IsKeyPressed(ImGuiKey_Escape)) {

@@ -257,6 +257,7 @@ void Editor::DropSpawnedRootHistory(const SpawnedKey& p_SpawnedRoot) {
                 [&](const NameHistoryEntry& p_Change) { return s_IsInRoot(p_Change.Target); },
                 [&](const SpawnHistoryEntry& p_Change) { return p_Change.Spawn.Key() == p_SpawnedRoot; },
                 [&](const DestroyHistoryEntry& p_Change) { return p_Change.Spawn.Key() == p_SpawnedRoot; },
+                [](const ClientHistoryEntry&) { return false; },
             },
             p_Entry.Change
         );
@@ -324,9 +325,16 @@ bool Editor::ApplyHistoryEntry(const HistoryEntry& p_Entry, const bool p_IsUndo)
 
                 return true;
             },
+            [&](const ClientHistoryEntry& p_Change) {
+                return m_Server.OnClientHistoryStep(p_Change.ClientId, p_Change.EntryId, p_IsUndo);
+            },
         },
         p_Entry.Change
     );
+}
+
+void Editor::AddClientUndoEntry(const std::string& p_ClientId, const std::string& p_EntryId) {
+    PushHistory({ .Change = ClientHistoryEntry { p_ClientId, p_EntryId } });
 }
 
 bool Editor::DestroyHistorySpawn(const SpawnInfo& p_Spawn) {

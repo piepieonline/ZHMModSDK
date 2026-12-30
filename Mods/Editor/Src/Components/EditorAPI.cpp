@@ -322,7 +322,8 @@ void Editor::SetEntityTransform(
 }
 
 void Editor::SpawnQnEntity(
-    const std::string& p_QnJson, uint64_t p_EntityId, std::string p_Name, std::optional<std::string> p_ClientId
+    const std::string& p_QnJson, uint64_t p_EntityId, std::string p_Name,
+    std::optional<ZRuntimeResourceID> p_OwnerTblu, std::optional<std::string> p_ClientId
 ) {
     auto s_Scene = Globals::Hitman5Module->m_pEntitySceneContext->m_pScene;
 
@@ -332,7 +333,7 @@ void Editor::SpawnQnEntity(
 
     // If entity is already spawned, destroy it first. Sub-entities of a template have their own IDs.
     for (const auto& [s_Entity, s_SpawnedEntity] : m_SpawnedEntities) {
-        if (s_SpawnedEntity.Key() == SpawnedKey { .EntityId = p_EntityId }) {
+        if (s_SpawnedEntity.Key() == SpawnedKey { p_OwnerTblu, p_EntityId }) {
             DestroyEntityInternal(s_Entity, p_ClientId, ChangeMode::External);
             break;
         }
@@ -359,10 +360,14 @@ void Editor::SpawnQnEntity(
         s_SpawnedEnt->GetType()->m_nEntityID
     );
 
-    SpawnedEntity s_SpawnedEntity { .Entity = s_SpawnedEnt, .Tree = CollectSpawnedTree(s_SpawnedEnt) };
+    SpawnedEntity s_SpawnedEntity {
+        .Entity = s_SpawnedEnt,
+        .OwnerTblu = p_OwnerTblu,
+        .Tree = CollectSpawnedTree(s_SpawnedEnt),
+    };
     s_SpawnedEntity.Factory.emplace(s_Factory);
 
-    DropSpawnedRootHistory({ .EntityId = p_EntityId });
+    DropSpawnedRootHistory({ p_OwnerTblu, p_EntityId });
     AddSpawnedEntity(std::move(s_SpawnedEntity), p_Name, std::move(p_ClientId));
 }
 

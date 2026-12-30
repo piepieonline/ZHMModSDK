@@ -657,8 +657,8 @@ void Editor::DrawSpawnedEntityContextMenu(const EntityTreeNode& p_Node, const bo
 
     m_EntityTreeMenuNode = &p_Node;
 
-    if (!p_IsSpawnedEntitiesNode && ImGui::MenuItem("Delete", nullptr, false, CanDestroyInEditor(p_Node.Entity))) {
-        OnDestroyEntity(p_Node.Entity, std::nullopt);
+    if (!p_IsSpawnedEntitiesNode && ImGui::MenuItem("Delete", nullptr, false, CanDeleteEntity(p_Node.Entity))) {
+        DeleteEntity(p_Node.Entity);
     }
 
     if (p_IsSpawnedEntitiesNode && ImGui::MenuItem("Delete all", nullptr, false, !p_Node.Children.empty())) {
@@ -1603,11 +1603,19 @@ void Editor::SelectEntityInternal(
 ) {
     assert(std::this_thread::get_id() == m_UpdateThreadId);
 
-    if (m_SelectedEntity.m_pObj == p_Entity.m_pObj) {
-        return;
+    if (p_Entity && !IsSpecialEntityTreeNode(p_Entity)) {
+        if (!IsEntityInTree(p_Entity)) {
+            return;
+        }
+
+        if (!p_ClientId && m_JumpToSavable && m_Server.HasOpenBricks()) {
+            const ZEntityRef s_Savable = FindSavableEntity(p_Entity);
+            p_ShouldScrollToEntity |= s_Savable != p_Entity;
+            p_Entity = s_Savable;
+        }
     }
 
-    if (p_Entity && !IsSpecialEntityTreeNode(p_Entity) && !IsEntityInTree(p_Entity)) {
+    if (m_SelectedEntity.m_pObj == p_Entity.m_pObj) {
         return;
     }
 
