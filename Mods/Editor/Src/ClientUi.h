@@ -13,6 +13,7 @@
 struct ClientBricks {
     std::string ClientName;
     std::unordered_set<uint64_t> Bricks;
+    bool SavesSpawnedAssets = false;
 };
 
 struct ClientConfirmation {

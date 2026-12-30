@@ -1539,8 +1539,10 @@ DEFINE_PLUGIN_DETOUR(Editor, void, OnClearScene, ZEntitySceneContext* th, bool p
         std::scoped_lock s_Lock(m_CachedEntityTreeMutex);
         s_SpawnedEntitiesToDestroy.swap(m_SpawnedEntities);
 
-        std::unique_lock s_OwnersLock(m_SpawnedEntityOwnersMutex);
+        std::unique_lock s_OwnersLock(m_SpawnedEntityOriginsMutex);
         m_SpawnedEntityOwners.clear();
+        m_SpawnedAssetPaths.clear();
+        m_PhysicsFrozenEntities.clear();
     }
 
     for (const auto& s_SpawnedEntity : s_SpawnedEntitiesToDestroy | std::views::values) {

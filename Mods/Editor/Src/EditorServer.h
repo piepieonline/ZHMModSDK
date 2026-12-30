@@ -86,6 +86,13 @@ public:
         const char* p_Action, ZEntityRef p_Entity, const std::string& p_Name, ZEntityRef p_Reference
     );
 
+    // The client to ask where to save an asset that the user spawns, unless saving is paused.
+    std::optional<std::string> GetSpawnSavingClient();
+    void OnAssetDropped(
+        const std::string& p_ClientId, ZRuntimeResourceID p_ResourceId, const std::string& p_Path,
+        const std::string& p_Name, SVector3 p_Position
+    );
+
     // Returns false when the client that added the undo entry has disconnected.
     bool OnClientHistoryStep(const std::string& p_ClientId, const std::string& p_EntryId, bool p_IsUndo);
 
@@ -111,7 +118,7 @@ private:
     void DeferToClient(const std::string& p_ClientId, std::function<void(WebSocket*)> p_Send);
     void SendToClient(const std::string& p_ClientId, std::string p_Message);
 
-    void SetOpenBricks(WebSocket* p_Socket, simdjson::ondemand::array p_Bricks);
+    void SetOpenBricks(WebSocket* p_Socket, simdjson::ondemand::array p_Bricks, bool p_SavesSpawnedAssets);
     std::string MakeSavingChangedEvent() const;
     void SendToBrickClients(const std::string& p_Event);
     void AddClientMessage(ClientMessage p_Message);
@@ -133,6 +140,8 @@ private:
     static void WritePropertyName(std::ostream& p_Stream, SPropertyData* p_Property);
     static void WriteProperty(std::ostream& p_Stream, ZEntityRef p_Entity, SPropertyData* p_Property);
     static void WriteEntityRefSelector(std::ostream& p_Stream, ZEntityRef p_Entity);
+    static void WriteEntityRefSelectorFields(std::ostream& p_Stream, ZEntityRef p_Entity);
+    static void WriteEntityReference(std::ostream& p_Stream, ZEntityRef p_Entity);
 
 public:
     static EntitySelector ReadEntitySelector(simdjson::ondemand::value p_Selector);

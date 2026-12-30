@@ -40,6 +40,7 @@
 #include "Widgets.h"
 
 inline constexpr uint32_t c_TransformPropertyId = Hash::Crc32("m_mTransform");
+inline constexpr uint32_t c_KinematicPropertyId = Hash::Crc32("m_bKinematic");
 
 struct QneTransform {
     SVector3 Position;
@@ -88,6 +89,22 @@ public:
     std::string GetEntityName(ZEntityRef p_Entity, bool p_WithID = true);
     ZEntityRef FindEntity(EntitySelector p_Selector);
     std::optional<ZRuntimeResourceID> GetSpawnedEntityOwnerTblu(ZEntityRef p_Entity);
+    std::optional<std::string> GetSpawnedAssetPath(ZEntityRef p_Entity);
+
+    // Whether this entity is only kinematic because its physics are held for a moment after spawning.
+    bool IsPhysicsFrozen(ZEntityRef p_Entity);
+    void SpawnAsset(
+        ZRuntimeResourceID p_ResourceId, std::string p_Path, std::string p_Name, SVector3 p_Position,
+        std::optional<uint64_t> p_EntityId, std::optional<ZRuntimeResourceID> p_OwnerTblu
+    );
+
+    struct EntityExposure {
+        ZEntityRef Owner;
+        std::string Name;
+    };
+
+    // The entities containing this one that expose it on its own, innermost first.
+    static std::vector<EntityExposure> FindExposures(ZEntityRef p_Entity);
     void RebuildEntityTree();
     static QneTransform MatrixToQneTransform(const SMatrix& p_Matrix);
     static int32_t GetEnumValue(const IEnumType* p_Type, const void* p_Data);
@@ -169,7 +186,7 @@ private:
         std::string Name;
         uint64_t EntityId = 0;
         SMatrix Transform;
-        bool IsAsset = false;
+        std::optional<std::string> AssetPath;
         std::optional<ZRuntimeResourceID> OwnerTblu;
 
         SpawnedKey Key() const { return { OwnerTblu, EntityId }; }
@@ -499,7 +516,7 @@ private:
         ZEntityRef Entity;
 
         std::optional<TResourcePtr<IEntityFactory>> Factory;
-        bool IsAsset = false;
+        std::optional<std::string> AssetPath;
 
         // Reported to clients and matched by selectors in place of the generated TBLU.
         std::optional<ZRuntimeResourceID> OwnerTblu;
@@ -523,6 +540,10 @@ private:
         std::string Path;
         std::string Name;
         SVector3 Position;
+
+        // Set when a client saves the asset to a brick.
+        std::optional<uint64_t> EntityId;
+        std::optional<ZRuntimeResourceID> OwnerTblu;
     };
 
     struct PendingAssetSpawn {
@@ -532,7 +553,9 @@ private:
     };
 
     void AddSpawnedEntity(SpawnedEntity p_SpawnedEntity, const std::string& p_Name, std::optional<std::string> p_ClientId);
-    void ForgetSpawnedEntityOwner(ZEntityRef p_Entity);
+    void ForgetSpawnedEntityOrigin(ZEntityRef p_Entity);
+    void ForgetPhysicsFreezes(const std::vector<ZEntityRef>& p_Entities);
+    void EndPhysicsFreeze(ZEntityRef p_Entity);
     SpawnInfo MakeSpawnInfo(const SpawnedEntity& p_SpawnedEntity);
     void OnAssetItemDropped(const AssetItem& p_Item, SVector2 p_ScreenPosition);
     void UpdateAssetSpawns();
@@ -1117,9 +1140,11 @@ private:
 
     std::unordered_map<ZEntityRef, SpawnedEntity> m_SpawnedEntities;
 
-    // Mirrors SpawnedEntity::OwnerTblu, so event writers can read it without the entity tree lock.
-    std::shared_mutex m_SpawnedEntityOwnersMutex;
+    // Mirror SpawnedEntity::OwnerTblu, AssetPath and PhysicsFrozenEntities, so event writers can read them without the entity tree lock.
+    std::shared_mutex m_SpawnedEntityOriginsMutex;
     std::unordered_map<ZEntityRef, ZRuntimeResourceID> m_SpawnedEntityOwners;
+    std::unordered_map<ZEntityRef, std::string> m_SpawnedAssetPaths;
+    std::unordered_set<ZEntityRef> m_PhysicsFrozenEntities;
     EntityTreeDeleter m_EntityTreeDeleter;
 
     std::mutex m_AssetSpawnRequestsMutex;

@@ -47,7 +47,8 @@ interface PropertyValue {
     // The type of the property value.
     type: string;
 
-    // The data of the property, as it would appear in RT JSON. Entity references are instead EntitySelector objects
+    // The data of the property, as it would appear in RT JSON. Entity references are instead EntityReference objects,
+    // or null
     data: unknown;
 }
 
@@ -70,6 +71,12 @@ interface EditorEntity {
 // in the collection of entities spawned by the editor at runtime.
 // `exposedEntity` selects the entity that the selected entity exposes under that name instead.
 type EntitySelector = (GameEntity | EditorEntity) & { exposedEntity?: string };
+
+type ExposedEntity = EntitySelector & { exposedEntity: string };
+
+// An entity that a property points to. `exposedAs` lists the entities containing it that expose it on its own,
+// innermost first, because a brick can only refer to an entity inside a template that way.
+type EntityReference = EntitySelector & { exposedAs?: ExposedEntity[] };
 
 
 interface EntityBaseData {
@@ -95,6 +102,14 @@ interface EntityData extends EntityBaseData {
 
     // The room this entity's position is in, which can differ from the room it belongs to.
     room?: EntitySelector;
+
+    // The path of the asset (`[assembly:...].pc_entitytype`) this entity was spawned from, if the user
+    // spawned it with the asset browser. Entities inside it don't have this.
+    spawnedAsset?: string;
+
+    // `true` for a moment after spawning, while the editor holds the entity's physics by making it kinematic.
+    // Its own `m_bKinematic` is false then, whatever `properties` says.
+    physicsFrozen: boolean;
 
     properties: Record<PropertyName, PropertyValue>;
     interfaces: string[];
@@ -148,7 +163,7 @@ type EntityDetails = GameEntityDetails | EditorEntityDetails;
 
 
 // The actions the editor asks third party programs to do.
-type EntityAction = 'persist' | 'clone' | 'reroom' | 'delete';
+type EntityAction = 'forceSave' | 'clone' | 'reroom' | 'delete';
 
 // Requests from a third party program to the editor.
 declare namespace EditorRequests {
@@ -169,6 +184,27 @@ declare namespace EditorRequests {
 
         // The TBLU hashes of the bricks.
         bricks: string[];
+
+        // `true` if this program answers `AssetDropped`, so new entities are saved.
+        savesSpawnedAssets?: boolean;
+    }
+
+    // Spawn an asset at a position and select it, as an answer to `AssetDropped`. Loading it can take a while.
+    // The editor then sends `EntitySpawned`, or nothing if it couldn't be spawned.
+    interface SpawnAsset {
+        type: 'spawnAsset';
+
+        // These are the same as in `AssetDropped`.
+        resource: ResourceId;
+        asset: string;
+        position: Vec3;
+
+        name: string;
+
+        // The ID and the TBLU hash of the brick this entity is going to be saved with. Without them it's an
+        // unsaved entity, which the user can force save later.
+        entityId?: EntityId;
+        tblu?: ResourceId;
     }
 
     // Add a change this program made to the editor's undo history, for example after handling an action.
@@ -354,6 +390,7 @@ type EditorRequest =
     | EditorRequests.SetEntityTransform
     | EditorRequests.SpawnEntity
     | EditorRequests.SpawnQnEntity
+    | EditorRequests.SpawnAsset
     | EditorRequests.CreateSubEntities
     | EditorRequests.CreateEntityResources
     | EditorRequests.DestroyEntity
@@ -390,12 +427,29 @@ declare namespace EditorEvents {
         action: EntityAction;
         entity: EntityDetails;
 
-        // The name the user typed, if any, for `persist` and `clone`.
+        // The name the user typed, if any, for `forceSave` and `clone`.
         name?: string;
 
-        // The entity that `persist` or `reroom` should file this one with, if the user picked one.
+        // The entity that `forceSave` or `reroom` should file this one with, if the user picked one.
         // Without one, `reroom` should use the entity's `room`.
         reference?: EntityDetails;
+    }
+
+    // The user dropped an asset into the game while saving is on. The editor doesn't spawn it until a program
+    // answers with `SpawnAsset`. It's only sent to one program that set `savesSpawnedAssets`.
+    interface AssetDropped {
+        type: 'assetDropped';
+
+        resource: ResourceId;
+
+        // The path of the asset, `[assembly:...].pc_entitytype`.
+        asset: string;
+
+        name: string;
+        position: Vec3;
+
+        // The room the position is in.
+        room?: EntitySelector;
     }
 
     // The user paused or resumed saving. While it's paused, the editor doesn't send changed transforms,

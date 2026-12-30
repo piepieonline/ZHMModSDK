@@ -1740,7 +1740,8 @@ void Editor::DestroyEntityInternal(ZEntityRef p_Entity, std::optional<std::strin
 
         m_EntityNames.erase(p_Entity);
         s_SpawnedEntity.emplace(std::move(m_SpawnedEntities.extract(s_It).mapped()));
-        ForgetSpawnedEntityOwner(p_Entity);
+        ForgetSpawnedEntityOrigin(p_Entity);
+        ForgetPhysicsFreezes(s_SpawnedEntity->PhysicsFrozenEntities);
 
         RemoveEntityFromTree(p_Entity);
     }
@@ -1819,8 +1820,13 @@ void Editor::DestroyEntityNodeInternal(
     if (p_NodeToRemove->Entity) {
         RemoveEntityTreeNode(p_NodeToRemove->Entity);
         m_EntityNames.erase(p_NodeToRemove->Entity);
-        m_SpawnedEntities.erase(p_NodeToRemove->Entity);
-        ForgetSpawnedEntityOwner(p_NodeToRemove->Entity);
+
+        if (const auto s_Spawned = m_SpawnedEntities.find(p_NodeToRemove->Entity); s_Spawned != m_SpawnedEntities.end()) {
+            ForgetPhysicsFreezes(s_Spawned->second.PhysicsFrozenEntities);
+            m_SpawnedEntities.erase(s_Spawned);
+        }
+
+        ForgetSpawnedEntityOrigin(p_NodeToRemove->Entity);
 
         if (m_SelectedEntity == p_NodeToRemove->Entity) {
             m_SelectedEntity = {};

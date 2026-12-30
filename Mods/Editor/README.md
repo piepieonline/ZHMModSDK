@@ -41,11 +41,16 @@ that client.
 ### Actions
 
 A client that can save bricks tells the editor which ones it has open with a
-`SetOpenBricks` request. The editor then shows actions to persist, clone, reroom
+`SetOpenBricks` request. The editor then shows actions to force save, clone, reroom
 and delete entities. It doesn't change the bricks itself: it sends an
 `ActionRequested` event to every client that sent `SetOpenBricks`, and they decide
 what to do. Clients can report back with `ShowMessage`, and ask the user a yes or
 no question with `AskConfirmation`.
+
+If it also sets `savesSpawnedAssets`, the editor sends it an `AssetDropped` event
+instead of spawning an asset that the user drops into the game, unless saving is
+paused. The client answers with `SpawnAsset`, which says what ID and brick the
+entity gets. It saves the entity when `EntitySpawned` arrives.
 
 Renaming an entity is a normal edit, which is sent as `EntityNameUpdated`. The user
 can pause saving, which stops transform, property and name changes from being sent to

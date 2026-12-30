@@ -38,9 +38,20 @@ void Editor::AddSpawnedEntity(
 
         m_EntityNames[s_Entity] = p_Name;
 
-        if (p_SpawnedEntity.OwnerTblu) {
-            std::unique_lock s_OwnersLock(m_SpawnedEntityOwnersMutex);
-            m_SpawnedEntityOwners[s_Entity] = *p_SpawnedEntity.OwnerTblu;
+        {
+            std::unique_lock s_OriginsLock(m_SpawnedEntityOriginsMutex);
+
+            if (p_SpawnedEntity.OwnerTblu) {
+                m_SpawnedEntityOwners[s_Entity] = *p_SpawnedEntity.OwnerTblu;
+            }
+
+            if (p_SpawnedEntity.AssetPath) {
+                m_SpawnedAssetPaths[s_Entity] = *p_SpawnedEntity.AssetPath;
+            }
+
+            m_PhysicsFrozenEntities.insert(
+                p_SpawnedEntity.PhysicsFrozenEntities.begin(), p_SpawnedEntity.PhysicsFrozenEntities.end()
+            );
         }
 
         m_SpawnedEntities.emplace(s_Entity, std::move(p_SpawnedEntity));
@@ -54,15 +65,56 @@ void Editor::AddSpawnedEntity(
     m_Server.OnEntitySpawned(s_Entity, std::move(p_ClientId));
 }
 
-void Editor::ForgetSpawnedEntityOwner(ZEntityRef p_Entity) {
-    std::unique_lock s_Lock(m_SpawnedEntityOwnersMutex);
+void Editor::ForgetSpawnedEntityOrigin(ZEntityRef p_Entity) {
+    std::unique_lock s_Lock(m_SpawnedEntityOriginsMutex);
     m_SpawnedEntityOwners.erase(p_Entity);
+    m_SpawnedAssetPaths.erase(p_Entity);
 }
 
 std::optional<ZRuntimeResourceID> Editor::GetSpawnedEntityOwnerTblu(ZEntityRef p_Entity) {
-    std::shared_lock s_Lock(m_SpawnedEntityOwnersMutex);
+    std::shared_lock s_Lock(m_SpawnedEntityOriginsMutex);
 
     if (const auto s_It = m_SpawnedEntityOwners.find(p_Entity); s_It != m_SpawnedEntityOwners.end()) {
+        return s_It->second;
+    }
+
+    return std::nullopt;
+}
+
+bool Editor::IsPhysicsFrozen(ZEntityRef p_Entity) {
+    std::shared_lock s_Lock(m_SpawnedEntityOriginsMutex);
+    return m_PhysicsFrozenEntities.contains(p_Entity);
+}
+
+void Editor::ForgetPhysicsFreezes(const std::vector<ZEntityRef>& p_Entities) {
+    std::unique_lock s_Lock(m_SpawnedEntityOriginsMutex);
+
+    for (const ZEntityRef s_Entity : p_Entities) {
+        m_PhysicsFrozenEntities.erase(s_Entity);
+    }
+}
+
+// Keeps the entity as it is now instead of making it non-kinematic when the freeze ends.
+void Editor::EndPhysicsFreeze(const ZEntityRef p_Entity) {
+    if (!IsPhysicsFrozen(p_Entity)) {
+        return;
+    }
+
+    {
+        std::shared_lock s_Lock(m_CachedEntityTreeMutex);
+
+        for (auto& s_SpawnedEntity : m_SpawnedEntities | std::views::values) {
+            std::erase(s_SpawnedEntity.PhysicsFrozenEntities, p_Entity);
+        }
+    }
+
+    ForgetPhysicsFreezes({ p_Entity });
+}
+
+std::optional<std::string> Editor::GetSpawnedAssetPath(ZEntityRef p_Entity) {
+    std::shared_lock s_Lock(m_SpawnedEntityOriginsMutex);
+
+    if (const auto s_It = m_SpawnedAssetPaths.find(p_Entity); s_It != m_SpawnedAssetPaths.end()) {
         return s_It->second;
     }
 
@@ -254,13 +306,31 @@ void Editor::OnAssetItemDropped(const AssetItem& p_Item, SVector2 p_ScreenPositi
         s_Position = s_World + s_Direction * c_AssetSpawnMissDistance;
     }
 
+    std::string s_Name(GetAssetItemLabel(p_Item));
+
+    if (const auto s_ClientId = m_Server.GetSpawnSavingClient()) {
+        QueueTask([this, s_ClientId, s_ResourceId = *p_Item.ResId, s_Path = p_Item.Path, s_Name, s_Position] {
+            m_Server.OnAssetDropped(*s_ClientId, s_ResourceId, s_Path, s_Name, s_Position);
+        });
+        return;
+    }
+
+    SpawnAsset(*p_Item.ResId, p_Item.Path, std::move(s_Name), s_Position, std::nullopt, std::nullopt);
+}
+
+void Editor::SpawnAsset(
+    const ZRuntimeResourceID p_ResourceId, std::string p_Path, std::string p_Name, const SVector3 p_Position,
+    const std::optional<uint64_t> p_EntityId, const std::optional<ZRuntimeResourceID> p_OwnerTblu
+) {
     std::scoped_lock s_Lock(m_AssetSpawnRequestsMutex);
 
     m_AssetSpawnRequests.push_back({
-        .ResourceId = *p_Item.ResId,
-        .Path = p_Item.Path,
-        .Name = std::string(GetAssetItemLabel(p_Item)),
-        .Position = s_Position,
+        .ResourceId = p_ResourceId,
+        .Path = std::move(p_Path),
+        .Name = std::move(p_Name),
+        .Position = p_Position,
+        .EntityId = p_EntityId,
+        .OwnerTblu = p_OwnerTblu,
     });
 }
 
@@ -316,8 +386,9 @@ void Editor::SpawnAssetItem(const PendingAssetSpawn& p_Spawn) {
     SpawnInfo s_Spawn {
         .Factory = p_Spawn.Factory,
         .Name = s_Request.Name,
-        .EntityId = s_Random(),
-        .IsAsset = true,
+        .EntityId = s_Request.EntityId ? *s_Request.EntityId : s_Random(),
+        .AssetPath = s_Request.Path,
+        .OwnerTblu = s_Request.OwnerTblu,
     };
     s_Spawn.Transform.Trans = float4(s_Request.Position, 1.f);
 
@@ -337,7 +408,11 @@ void Editor::SpawnAssetItem(const PendingAssetSpawn& p_Spawn) {
         s_Request.Position.z
     );
 
-    PushHistory({ .Change = SpawnHistoryEntry { std::move(s_Spawn) } });
+    // The client that saves it adds its own undo entry, which also changes the brick.
+    if (!s_Request.OwnerTblu) {
+        PushHistory({ .Change = SpawnHistoryEntry { std::move(s_Spawn) } });
+    }
+
     SelectEntityInternal(s_Entity, true, std::nullopt);
 }
 
@@ -359,6 +434,7 @@ void Editor::UpdatePhysicsFreezes(double p_DeltaSeconds) {
             s_Entity.SetProperty("m_bKinematic", false);
         }
 
+        ForgetPhysicsFreezes(s_SpawnedEntity.PhysicsFrozenEntities);
         s_SpawnedEntity.PhysicsFrozenEntities.clear();
     }
 }

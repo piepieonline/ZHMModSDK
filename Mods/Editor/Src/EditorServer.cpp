@@ -142,7 +142,8 @@ void EditorServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) no
         SendWelcome(p_Socket);
     }
     else if (s_Type == "setOpenBricks") {
-        SetOpenBricks(p_Socket, s_JsonMsg["bricks"].get_array());
+        const bool s_SavesSpawnedAssets = ReadOptionalBool(s_JsonMsg["savesSpawnedAssets"]);
+        SetOpenBricks(p_Socket, s_JsonMsg["bricks"].get_array(), s_SavesSpawnedAssets);
     }
     else if (s_Type == "addUndoEntry") {
         QueueRequest(
@@ -205,6 +206,26 @@ void EditorServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) no
             [s_ClientId, s_QnJson = std::move(s_QnJson), s_EntityId, s_Name = std::move(s_Name), s_OwnerTblu] {
                 Plugin()->SpawnQnEntity(s_QnJson, s_EntityId, s_Name, s_OwnerTblu, s_ClientId);
             }
+        );
+    }
+    else if (s_Type == "spawnAsset") {
+        const auto s_ResourceId = ReadResourceId(s_JsonMsg["resource"]);
+        auto s_Path = std::string(std::string_view(s_JsonMsg["asset"]));
+        auto s_Name = std::string(std::string_view(s_JsonMsg["name"]));
+        const auto s_Position = ReadVector3(s_JsonMsg["position"]);
+        std::optional<uint64_t> s_EntityId;
+        std::optional<ZRuntimeResourceID> s_OwnerTblu;
+
+        if (auto s_IdField = s_JsonMsg["entityId"]; s_IdField.error() == simdjson::SUCCESS) {
+            s_EntityId = ReadEntityId(s_IdField.value());
+        }
+
+        if (auto s_TbluField = s_JsonMsg["tblu"]; s_TbluField.error() == simdjson::SUCCESS) {
+            s_OwnerTblu = ReadResourceId(s_TbluField.value());
+        }
+
+        Plugin()->SpawnAsset(
+            s_ResourceId, std::move(s_Path), std::move(s_Name), s_Position, s_EntityId, s_OwnerTblu
         );
     }
     else if (s_Type == "createSubEntities") {
@@ -322,8 +343,13 @@ void EditorServer::SendToClient(const std::string& p_ClientId, std::string p_Mes
     });
 }
 
-void EditorServer::SetOpenBricks(WebSocket* p_Socket, simdjson::ondemand::array p_Bricks) {
-    ClientBricks s_Client { .ClientName = p_Socket->getUserData()->Identifier };
+void EditorServer::SetOpenBricks(
+    WebSocket* p_Socket, simdjson::ondemand::array p_Bricks, const bool p_SavesSpawnedAssets
+) {
+    ClientBricks s_Client {
+        .ClientName = p_Socket->getUserData()->Identifier,
+        .SavesSpawnedAssets = p_SavesSpawnedAssets,
+    };
 
     for (simdjson::ondemand::value s_Brick : p_Bricks) {
         s_Client.Bricks.insert(ReadResourceId(s_Brick).GetID());
@@ -490,6 +516,46 @@ void EditorServer::OnActionRequested(
     s_Event << "}";
 
     SendToBrickClients(s_Event.str());
+}
+
+std::optional<std::string> EditorServer::GetSpawnSavingClient() {
+    if (!m_Enabled || m_IsSavingPaused) {
+        return std::nullopt;
+    }
+
+    std::scoped_lock s_Lock(m_ClientUiMutex);
+
+    for (const auto& [s_ClientId, s_Client] : m_ClientBricks) {
+        if (s_Client.SavesSpawnedAssets && !s_Client.Bricks.empty()) {
+            return s_ClientId;
+        }
+    }
+
+    return std::nullopt;
+}
+
+void EditorServer::OnAssetDropped(
+    const std::string& p_ClientId, const ZRuntimeResourceID p_ResourceId, const std::string& p_Path,
+    const std::string& p_Name, const SVector3 p_Position
+) {
+    std::ostringstream s_Event;
+
+    s_Event << "{";
+    s_Event << write_json("type") << ":" << write_json("assetDropped") << ",";
+    s_Event << write_json("resource") << ":" << write_json(std::format("{:016X}", p_ResourceId.GetID())) << ",";
+    s_Event << write_json("asset") << ":" << write_json(p_Path) << ",";
+    s_Event << write_json("name") << ":" << write_json(p_Name) << ",";
+    s_Event << write_json("position") << ":";
+    WriteVector3(s_Event, p_Position.x, p_Position.y, p_Position.z);
+
+    if (const auto s_Room = Editor::GetRoomAt(float4(p_Position, 1.f))) {
+        s_Event << "," << write_json("room") << ":";
+        WriteEntityRefSelector(s_Event, s_Room);
+    }
+
+    s_Event << "}";
+
+    SendToClient(p_ClientId, s_Event.str());
 }
 
 bool EditorServer::OnClientHistoryStep(
@@ -1073,6 +1139,12 @@ void EditorServer::WriteEntityDetails(std::ostream& p_Stream, ZEntityRef p_Entit
         p_Stream << write_json("source") << ":" << write_json("editor") << ",";
     }
 
+    if (const auto s_AssetPath = Plugin()->GetSpawnedAssetPath(p_Entity)) {
+        p_Stream << write_json("spawnedAsset") << ":" << write_json(*s_AssetPath) << ",";
+    }
+
+    p_Stream << write_json("physicsFrozen") << ":" << write_json(Plugin()->IsPhysicsFrozen(p_Entity)) << ",";
+
     // Write type and interfaces.
     auto s_Interfaces = (*p_Entity->GetType()->m_pInterfaceData);
 
@@ -1294,7 +1366,7 @@ void EditorServer::WriteProperty(std::ostream& p_Stream, ZEntityRef p_Entity, SP
             return;
         }
 
-        WriteEntityRefSelector(p_Stream, s_EntityData->m_entityRef);
+        WriteEntityReference(p_Stream, s_EntityData->m_entityRef);
         p_Stream << "}";
 
         s_PropertyInfo->m_propertyInfo.m_Type->GetTypeInfo()->m_pTypeFunctions->destruct(s_Data);
@@ -1325,7 +1397,7 @@ void EditorServer::WriteProperty(std::ostream& p_Stream, ZEntityRef p_Entity, SP
                 const auto* s_EntityRef = reinterpret_cast<const ZEntityRef*>(s_Iterator);
 
                 if (*s_EntityRef) {
-                    WriteEntityRefSelector(p_Stream, *s_EntityRef);
+                    WriteEntityReference(p_Stream, *s_EntityRef);
                 }
                 else {
                     p_Stream << "null";
@@ -1369,9 +1441,42 @@ void EditorServer::WriteProperty(std::ostream& p_Stream, ZEntityRef p_Entity, SP
 }
 
 void EditorServer::WriteEntityRefSelector(std::ostream& p_Stream, ZEntityRef p_Entity) {
+    p_Stream << "{";
+    WriteEntityRefSelectorFields(p_Stream, p_Entity);
+    p_Stream << "}";
+}
+
+void EditorServer::WriteEntityReference(std::ostream& p_Stream, ZEntityRef p_Entity) {
+    p_Stream << "{";
+    WriteEntityRefSelectorFields(p_Stream, p_Entity);
+
+    if (const auto s_Exposures = Editor::FindExposures(p_Entity); !s_Exposures.empty()) {
+        p_Stream << "," << write_json("exposedAs") << ":[";
+
+        bool s_IsFirst = true;
+
+        for (const auto& s_Exposure : s_Exposures) {
+            if (!s_IsFirst) {
+                p_Stream << ",";
+            }
+
+            s_IsFirst = false;
+
+            p_Stream << "{";
+            WriteEntityRefSelectorFields(p_Stream, s_Exposure.Owner);
+            p_Stream << "," << write_json("exposedEntity") << ":" << write_json(s_Exposure.Name) << "}";
+        }
+
+        p_Stream << "]";
+    }
+
+    p_Stream << "}";
+}
+
+void EditorServer::WriteEntityRefSelectorFields(std::ostream& p_Stream, ZEntityRef p_Entity) {
     const auto s_EntityId = p_Entity->GetType()->m_nEntityID;
 
-    p_Stream << "{" << write_json("id") << ":" << write_json(std::format("{:016x}", s_EntityId)) << ",";
+    p_Stream << write_json("id") << ":" << write_json(std::format("{:016x}", s_EntityId)) << ",";
 
     const auto s_Factory = GetDefiningBlueprintFactory(p_Entity);
 
@@ -1391,7 +1496,7 @@ void EditorServer::WriteEntityRefSelector(std::ostream& p_Stream, ZEntityRef p_E
     }
 
     const auto& s_Interfaces = *p_Entity->GetType()->m_pInterfaceData;
-    p_Stream << write_json("type") << ":" << write_json(s_Interfaces[0].m_Type->GetTypeInfo()->pszTypeName) << "}";
+    p_Stream << write_json("type") << ":" << write_json(s_Interfaces[0].m_Type->GetTypeInfo()->pszTypeName);
 }
 
 EntitySelector EditorServer::ReadEntitySelector(simdjson::ondemand::value p_Selector) {

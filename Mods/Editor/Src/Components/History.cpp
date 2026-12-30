@@ -118,7 +118,7 @@ Editor::SpawnInfo Editor::MakeSpawnInfo(const SpawnedEntity& p_SpawnedEntity) {
     SpawnInfo s_Spawn {
         .Factory = *p_SpawnedEntity.Factory,
         .EntityId = p_SpawnedEntity.Entity->GetType()->m_nEntityID,
-        .IsAsset = p_SpawnedEntity.IsAsset,
+        .AssetPath = p_SpawnedEntity.AssetPath,
         .OwnerTblu = p_SpawnedEntity.OwnerTblu,
     };
 
@@ -159,7 +159,7 @@ ZEntityRef Editor::SpawnEntityInternal(const SpawnInfo& p_Spawn) {
     }
 
     if (const auto s_SpatialEntity = s_Entity.QueryInterface<ZSpatialEntity>()) {
-        if (p_Spawn.IsAsset) {
+        if (p_Spawn.AssetPath) {
             s_Entity.SetProperty("m_eRoomBehaviour", ZSpatialEntity::ERoomBehaviour::ROOM_DYNAMIC);
         }
 
@@ -170,7 +170,7 @@ ZEntityRef Editor::SpawnEntityInternal(const SpawnInfo& p_Spawn) {
 
     SpawnedEntity s_SpawnedEntity {
         .Entity = s_Entity,
-        .IsAsset = p_Spawn.IsAsset,
+        .AssetPath = p_Spawn.AssetPath,
         .OwnerTblu = p_Spawn.OwnerTblu,
         .Tree = CollectSpawnedTree(s_Entity),
     };

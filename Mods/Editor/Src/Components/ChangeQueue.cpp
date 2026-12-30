@@ -120,6 +120,11 @@ void Editor::SetPropertyValueInternal(
 
     Hooks::SetPropertyValue->Call(p_Entity, p_PropertyId, p_Value, true);
     TrackSpawnedEntityReference(p_Entity, p_PropertyId, p_Value);
+
+    if (p_PropertyId == c_KinematicPropertyId) {
+        EndPhysicsFreeze(p_Entity);
+    }
+
     RefreshPathfinderObstacle(p_Entity, true);
 
     if (p_Mode == ChangeMode::Commit) {

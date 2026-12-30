@@ -94,9 +94,9 @@ void Editor::DrawEntityActions(const ZEntityRef p_Entity) {
         RenameEntity(p_Entity, std::exchange(m_ActionName, {}));
     }
 
-    if (s_Button("Persist", "Save this entity to its brick as it is now", s_IsSavable || s_IsSpawned)) {
+    if (s_Button("Force Save", "Save this entity to its brick as it is now, including changes made while saving was paused", s_IsSavable || s_IsSpawned)) {
         RequestClientAction(
-            "persist", p_Entity, std::exchange(m_ActionName, {}), std::exchange(m_ActionReference, {})
+            "forceSave", p_Entity, std::exchange(m_ActionName, {}), std::exchange(m_ActionReference, {})
         );
     }
 
@@ -122,7 +122,7 @@ void Editor::DrawActionReference(const ZEntityRef p_Entity) {
         m_ActionReference = {};
     }
 
-    if (IconButton(ICON_MD_PUSH_PIN, "Persist or reroom another entity like the selected one")) {
+    if (IconButton(ICON_MD_PUSH_PIN, "Force save or reroom another entity like the selected one")) {
         m_ActionReference = p_Entity;
     }
 

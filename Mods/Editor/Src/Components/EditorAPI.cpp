@@ -22,6 +22,20 @@ class ZEntity;
 
 namespace {
     // Mirrors the game's GetExposedEntity, which only resolves the first target (GetExposedEntities returns all); the offset is relative to the owner's ZEntityRef.
+    ZEntityRef GetFirstExposedTarget(ZEntityRef p_Owner, const SExposedEntityData& p_Exposed) {
+        if (p_Exposed.m_aEntityOffsets.size() == 0) {
+            return {};
+        }
+
+        const auto s_Target = reinterpret_cast<ZEntityImpl*>(
+            reinterpret_cast<uintptr_t>(p_Owner.m_pObj) + p_Exposed.m_aEntityOffsets[0] - sizeof(uintptr_t)
+        );
+
+        ZEntityRef s_Ref;
+        s_Target->GetID(s_Ref);
+        return s_Ref;
+    }
+
     ZEntityRef GetExposedEntity(ZEntityRef p_Entity, std::string_view p_Name) {
         if (!p_Entity || !p_Entity->GetType() || !p_Entity->GetType()->m_pExposedEntityData) {
             return {};
@@ -32,17 +46,7 @@ namespace {
                 continue;
             }
 
-            if (s_Exposed.m_aEntityOffsets.size() == 0) {
-                return {};
-            }
-
-            const auto s_Target = reinterpret_cast<ZEntityImpl*>(
-                reinterpret_cast<uintptr_t>(p_Entity.m_pObj) + s_Exposed.m_aEntityOffsets[0] - sizeof(uintptr_t)
-            );
-
-            ZEntityRef s_Ref;
-            s_Target->GetID(s_Ref);
-            return s_Ref;
+            return GetFirstExposedTarget(p_Entity, s_Exposed);
         }
 
         return {};
@@ -52,6 +56,34 @@ namespace {
         p_Selector.ExposedEntity.reset();
         return p_Selector;
     }
+}
+
+std::vector<Editor::EntityExposure> Editor::FindExposures(const ZEntityRef p_Entity) {
+    static constexpr int c_MaxDepth = 64;
+
+    std::vector<EntityExposure> s_Exposures;
+    ZEntityRef s_Owner = p_Entity.GetOwningEntity();
+
+    for (int i = 0; s_Owner && i < c_MaxDepth; ++i, s_Owner = s_Owner.GetOwningEntity()) {
+        if (!s_Owner->GetType() || !s_Owner->GetType()->m_pExposedEntityData) {
+            continue;
+        }
+
+        for (const auto& s_Exposed : *s_Owner->GetType()->m_pExposedEntityData) {
+            if (s_Exposed.m_aEntityOffsets.size() == 1 && GetFirstExposedTarget(s_Owner, s_Exposed) == p_Entity) {
+                s_Exposures.push_back(
+                    {
+                        .Owner = s_Owner,
+                        .Name = std::string(
+                            s_Exposed.m_sExposedEntityName.c_str(), s_Exposed.m_sExposedEntityName.size()
+                        ),
+                    }
+                );
+            }
+        }
+    }
+
+    return s_Exposures;
 }
 
 ZEntityRef Editor::FindEntity(EntitySelector p_Selector) {
@@ -80,7 +112,7 @@ ZEntityRef Editor::FindEntity(EntitySelector p_Selector) {
 
     // Spawned entities that belong to this TBLU win over game entities with the same ID.
     {
-        std::shared_lock s_OwnersLock(m_SpawnedEntityOwnersMutex);
+        std::shared_lock s_OwnersLock(m_SpawnedEntityOriginsMutex);
 
         for (const auto& [s_Entity, s_OwnerTblu] : m_SpawnedEntityOwners) {
             if (s_OwnerTblu == s_TBLU && s_Entity->GetType()->m_nEntityID == p_Selector.EntityId) {
